@@ -1,0 +1,202 @@
+{
+  "name": "Pre-Action Drift Check Before x402 Payment (Dry Run)",
+  "nodes": [
+    {
+      "name": "How to run",
+      "id": "f5e03d2c-47eb-5622-9551-55426274eb3f",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -40
+      ],
+      "parameters": {
+        "content": "## Observe, recheck, review\nImport this JSON and click **Execute Workflow**. It reads an owned public offer manifest and checks the advertised method, URL, amount, asset, and network, then reruns those checks plus the canonical digest. An invalid baseline stops immediately. This demo does not access a wallet, request a quote, sign, or move funds.\n\nA manifest is not a live quote or proof that payment is authorized. In production, require an independently fetched fresh unsigned quote with matching recipient, exact asset contract, network, and amount, and get separate transaction-specific authorization. The limited anonymous trial requires no credentials. The baseline digest stays within this run.",
+        "width": 1300,
+        "height": 300
+      }
+    },
+    {
+      "name": "Run manually",
+      "id": "f338ca4f-ad47-5790-87a7-954d8f0fbded",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Observe the sample manifest",
+      "id": "7a11b6e9-4ea6-5344-a2b0-e0c0fc68df70",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://creatordeskai.com/mcp",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"tools/call\",\"params\":{\"name\":\"verify_live_state\",\"arguments\":{\"phase\":\"baseline\",\"target_url\":\"https://creatordeskai.com/repair-loop/product.json\",\"checks\":[{\"type\":\"url_status\",\"expected\":200},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/http/method\",\"expected\":\"POST\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/http/url\",\"expected\":\"https://api.creatordeskai.com/v1/agent/repair-evidence\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/amount\",\"expected\":\"0.005\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/currency\",\"expected\":\"USDC\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/network\",\"expected\":\"eip155:8453\"}],\"strict_bot_wall_fail\":false}}}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "name": "Capture a valid baseline",
+      "id": "74db1755-3e2b-59c2-8930-f60a6a29ec06",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        320
+      ],
+      "parameters": {
+        "jsCode": "\n// Fail closed. Do not expose raw HTTP data or credentials in the decision.\nfunction check(row,id,phase,target,types) {\n  if (!row || row.error || row.statusCode !== 200) return [null,row?.statusCode===402?'Verifier requires payment; no payment was attempted.':'Verifier did not return HTTP 200.'];\n  const body = row.body ?? row.data;\n  let m;\n  try {\n    if (typeof body !== 'string') m=body;\n    else if (body.length > 65536) throw Error('size');\n    else if (body.trimStart().startsWith('{')) m=JSON.parse(body);\n    else {\n      const replies=body.split(/\\r?\\n\\r?\\n/).map(b=>b.split(/\\r?\\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\\n')).filter(Boolean).map(s=>JSON.parse(s)).filter(x=>x?.id===id);\n      if (replies.length!==1) throw Error('reply count');\n      m=replies[0];\n    }\n  } catch (_) { return [null,'Malformed or ambiguous MCP response.']; }\n  const v=m?.result?.structuredContent;\n  if (m?.jsonrpc!=='2.0'||m.id!==id||m.error||m.result?.isError||!v||v.phase!==phase||v.target_url!==target||!['PASS','FAIL','HALT_AND_RECHECK'].includes(v.verdict)||!/^vls_[0-9a-f]{32}$/.test(v.receipt_id)) return [null,'MCP response did not match the request.'];\n  const age=Date.now()-(typeof v.checked_at_utc==='string'&&v.checked_at_utc.endsWith('Z')?Date.parse(v.checked_at_utc):NaN);\n  if (!Number.isFinite(age)||age>120000||age< -5000) return [null,'Observation is stale or timestamp invalid.'];\n  const c=v.check_results;\n  if (!Array.isArray(c)||c.length!==types.length||!c.every((x,i)=>x?.index===i&&x?.type===types[i]&&['PASS','FAIL','UNOBSERVED'].includes(x.status))) return [null,'Requested check results are missing or invalid.'];\n  if (v.verdict==='PASS'&&(v.resolved_status!==200||c.some(x=>x.status!=='PASS'))) return [null,'PASS conflicts with observed checks.'];\n  return [v,null];\n}\nfunction summary(v){return v?.check_results.map(c=>({type:c.type,status:c.status}))??[];}\n\nconst [v,error]=check($input.first().json,21,'baseline',\"https://creatordeskai.com/repair-loop/product.json\",[\"url_status\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\"]);\nif (error||v?.verdict!=='PASS'||!/^[0-9a-f]{64}$/.test(v.canonical_sha256))\n  throw Error('HALT_AND_RECHECK: '+(error??(v?.verdict==='FAIL'?'Sample manifest terms do not match.':'No valid canonical baseline.')));\nreturn [{json:{canonical_sha256:v.canonical_sha256,checked_at_utc:v.checked_at_utc,pre_action_request:{\"jsonrpc\":\"2.0\",\"id\":22,\"method\":\"tools/call\",\"params\":{\"name\":\"verify_live_state\",\"arguments\":{\"phase\":\"pre_action\",\"target_url\":\"https://creatordeskai.com/repair-loop/product.json\",\"checks\":[{\"type\":\"url_status\",\"expected\":200},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/http/method\",\"expected\":\"POST\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/http/url\",\"expected\":\"https://api.creatordeskai.com/v1/agent/repair-evidence\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/amount\",\"expected\":\"0.005\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/currency\",\"expected\":\"USDC\"},{\"type\":\"json_path_equals\",\"target\":\"/paid_optional/price/network\",\"expected\":\"eip155:8453\"},{\"type\":\"canonical_sha256_matches\",\"expected\":v.canonical_sha256}],\"strict_bot_wall_fail\":false}}}}}];\n"
+      }
+    },
+    {
+      "name": "Recheck against that baseline",
+      "id": "17f2d05c-e734-51e2-bdd9-fdac27e5484a",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://creatordeskai.com/mcp",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.pre_action_request) }}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "name": "Review the payment gate",
+      "id": "bea93b51-1215-5fdc-ae7a-13376fba4add",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        320
+      ],
+      "parameters": {
+        "jsCode": "\n// Fail closed. Do not expose raw HTTP data or credentials in the decision.\nfunction check(row,id,phase,target,types) {\n  if (!row || row.error || row.statusCode !== 200) return [null,row?.statusCode===402?'Verifier requires payment; no payment was attempted.':'Verifier did not return HTTP 200.'];\n  const body = row.body ?? row.data;\n  let m;\n  try {\n    if (typeof body !== 'string') m=body;\n    else if (body.length > 65536) throw Error('size');\n    else if (body.trimStart().startsWith('{')) m=JSON.parse(body);\n    else {\n      const replies=body.split(/\\r?\\n\\r?\\n/).map(b=>b.split(/\\r?\\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\\n')).filter(Boolean).map(s=>JSON.parse(s)).filter(x=>x?.id===id);\n      if (replies.length!==1) throw Error('reply count');\n      m=replies[0];\n    }\n  } catch (_) { return [null,'Malformed or ambiguous MCP response.']; }\n  const v=m?.result?.structuredContent;\n  if (m?.jsonrpc!=='2.0'||m.id!==id||m.error||m.result?.isError||!v||v.phase!==phase||v.target_url!==target||!['PASS','FAIL','HALT_AND_RECHECK'].includes(v.verdict)||!/^vls_[0-9a-f]{32}$/.test(v.receipt_id)) return [null,'MCP response did not match the request.'];\n  const age=Date.now()-(typeof v.checked_at_utc==='string'&&v.checked_at_utc.endsWith('Z')?Date.parse(v.checked_at_utc):NaN);\n  if (!Number.isFinite(age)||age>120000||age< -5000) return [null,'Observation is stale or timestamp invalid.'];\n  const c=v.check_results;\n  if (!Array.isArray(c)||c.length!==types.length||!c.every((x,i)=>x?.index===i&&x?.type===types[i]&&['PASS','FAIL','UNOBSERVED'].includes(x.status))) return [null,'Requested check results are missing or invalid.'];\n  if (v.verdict==='PASS'&&(v.resolved_status!==200||c.some(x=>x.status!=='PASS'))) return [null,'PASS conflicts with observed checks.'];\n  return [v,null];\n}\nfunction summary(v){return v?.check_results.map(c=>({type:c.type,status:c.status}))??[];}\n\nconst b=$('Capture a valid baseline').first().json;\nconst [v,error]=check($input.first().json,22,'pre_action',\"https://creatordeskai.com/repair-loop/product.json\",[\"url_status\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\", \"json_path_equals\", \"canonical_sha256_matches\"]);\nconst baselineAge=Date.now()-Date.parse(b.checked_at_utc);\nconst fresh=Number.isFinite(baselineAge)&&baselineAge>=-5000&&baselineAge<=120000;\nconst matches=!!v&&/^[0-9a-f]{64}$/.test(b.canonical_sha256)&&b.canonical_sha256===v.canonical_sha256;\nconst verdict=!fresh||(v?.verdict==='PASS'&&!matches)?'HALT_AND_RECHECK':v?.verdict??'HALT_AND_RECHECK';\nreturn [{json:{workflow:'x402_pre_action_dry_run',verdict,target_url:\"https://creatordeskai.com/repair-loop/product.json\",checked_at_utc:v?.checked_at_utc??null,baseline_matches:v?.canonical_sha256?matches:null,ready_for_human_review:verdict==='PASS',action_performed:false,checks:summary(v),note:error??(verdict==='PASS'?'Manifest matches the baseline. This is not a live quote or payment approval.':'Stop. Review the baseline and recheck before independently obtaining an unsigned quote.')}}];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Observe the sample manifest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Observe the sample manifest": {
+      "main": [
+        [
+          {
+            "node": "Capture a valid baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture a valid baseline": {
+      "main": [
+        [
+          {
+            "node": "Recheck against that baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recheck against that baseline": {
+      "main": [
+        [
+          {
+            "node": "Review the payment gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 50,
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none"
+  },
+  "versionId": "3aba14ee-72e7-5e87-980a-e26561d1d3e0",
+  "tags": []
+}

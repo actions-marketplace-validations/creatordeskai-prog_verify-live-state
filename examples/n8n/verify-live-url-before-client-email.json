@@ -1,0 +1,123 @@
+{
+  "name": "Verify Live URL Before Sending Client Email (Dry Run)",
+  "nodes": [
+    {
+      "name": "How to run",
+      "id": "f5e03d2c-47eb-5622-9551-55426274eb3f",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -40
+      ],
+      "parameters": {
+        "content": "## Verify before sending a client email\nImport this JSON and click **Execute Workflow**. This example checks HTTP 200 and the expected HTML title on an owned public fixture. It deliberately does not read or send email, accept user-supplied URLs, or call an AI model.\n\nThe HTTP Request node calls the read-only MCP tool directly. An evidence PASS only makes the run ready for human review. Missing, malformed, payment-required, or stale responses halt. The limited anonymous trial requires no credentials.",
+        "width": 850,
+        "height": 300
+      }
+    },
+    {
+      "name": "Run manually",
+      "id": "f338ca4f-ad47-5790-87a7-954d8f0fbded",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        320
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Check the public client page",
+      "id": "c683e016-dc13-5551-ada7-6f9a683c9b78",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://creatordeskai.com/mcp",
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json, text/event-stream"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"verify_live_state\",\"arguments\":{\"phase\":\"final\",\"target_url\":\"https://creatordeskai.com/repair-loop/\",\"checks\":[{\"type\":\"url_status\",\"expected\":200},{\"type\":\"output_contains\",\"expected\":\"<title>Agent Repair Loop | Creator Desk AI</title>\"}],\"strict_bot_wall_fail\":false}}}",
+        "options": {
+          "timeout": 12000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "name": "Review the email gate",
+      "id": "7e289480-89d3-51a7-9b8e-29897600de3f",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        540,
+        320
+      ],
+      "parameters": {
+        "jsCode": "\n// Fail closed. Do not expose raw HTTP data or credentials in the decision.\nfunction check(row,id,phase,target,types) {\n  if (!row || row.error || row.statusCode !== 200) return [null,row?.statusCode===402?'Verifier requires payment; no payment was attempted.':'Verifier did not return HTTP 200.'];\n  const body = row.body ?? row.data;\n  let m;\n  try {\n    if (typeof body !== 'string') m=body;\n    else if (body.length > 65536) throw Error('size');\n    else if (body.trimStart().startsWith('{')) m=JSON.parse(body);\n    else {\n      const replies=body.split(/\\r?\\n\\r?\\n/).map(b=>b.split(/\\r?\\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trimStart()).join('\\n')).filter(Boolean).map(s=>JSON.parse(s)).filter(x=>x?.id===id);\n      if (replies.length!==1) throw Error('reply count');\n      m=replies[0];\n    }\n  } catch (_) { return [null,'Malformed or ambiguous MCP response.']; }\n  const v=m?.result?.structuredContent;\n  if (m?.jsonrpc!=='2.0'||m.id!==id||m.error||m.result?.isError||!v||v.phase!==phase||v.target_url!==target||!['PASS','FAIL','HALT_AND_RECHECK'].includes(v.verdict)||!/^vls_[0-9a-f]{32}$/.test(v.receipt_id)) return [null,'MCP response did not match the request.'];\n  const age=Date.now()-(typeof v.checked_at_utc==='string'&&v.checked_at_utc.endsWith('Z')?Date.parse(v.checked_at_utc):NaN);\n  if (!Number.isFinite(age)||age>120000||age< -5000) return [null,'Observation is stale or timestamp invalid.'];\n  const c=v.check_results;\n  if (!Array.isArray(c)||c.length!==types.length||!c.every((x,i)=>x?.index===i&&x?.type===types[i]&&['PASS','FAIL','UNOBSERVED'].includes(x.status))) return [null,'Requested check results are missing or invalid.'];\n  if (v.verdict==='PASS'&&(v.resolved_status!==200||c.some(x=>x.status!=='PASS'))) return [null,'PASS conflicts with observed checks.'];\n  return [v,null];\n}\nfunction summary(v){return v?.check_results.map(c=>({type:c.type,status:c.status}))??[];}\n\nconst [v, error]=check($input.first().json,11,'final',\"https://creatordeskai.com/repair-loop/\",['url_status','output_contains']);\nconst verdict=v?.verdict??'HALT_AND_RECHECK';\nreturn [{json:{workflow:'client_email_dry_run',verdict,target_url:\"https://creatordeskai.com/repair-loop/\",checked_at_utc:v?.checked_at_utc??null,ready_for_human_review:verdict==='PASS',action_performed:false,checks:summary(v),note:error??(verdict==='PASS'?'Status and title match. Independently review the email draft and recipients.':'Do not send based on this run. Review the missing or failed checks.')}}];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Check the public client page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check the public client page": {
+      "main": [
+        [
+          {
+            "node": "Review the email gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 50,
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none"
+  },
+  "versionId": "1a3937ef-0e43-516e-8afa-f9e740376648",
+  "tags": []
+}
