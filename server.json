@@ -1,0 +1,10 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.creatordeskai-prog/verify-live-state",
+  "title": "Verify Live State",
+  "description": "Verify explicit public HTTPS checks and retrieve private signed evidence receipts.",
+  "version": "1.0.0",
+  "websiteUrl": "https://creatordeskai.com",
+  "repository": {"url":"https://github.com/creatordeskai-prog/verify-live-state","source":"github"},
+  "remotes":[{"type":"streamable-http","url":"https://creatordeskai.com/mcp"}]
+}
